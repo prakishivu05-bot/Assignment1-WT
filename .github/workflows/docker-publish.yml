@@ -1,0 +1,95 @@
+name: Build, Test & Publish Docker Image to GHCR
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*.*.*"
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ghcr.io/prakishivu05-bot/assignment1-wt
+
+jobs:
+  build-test-publish:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Extract Docker metadata (tags and labels)
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE_NAME }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=ref,event=tag
+            type=semver,pattern={{version}}
+            type=sha,prefix=sha-
+
+      - name: Build Docker image for testing
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          load: true
+          tags: assignment1-wt:test
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Start test container
+        run: |
+          docker run -d --name resume-test -p 8080:80 assignment1-wt:test
+          sleep 2
+
+      - name: Verify container is running and HTTP endpoints respond
+        run: |
+          RUNNING=$(docker inspect -f '{{.State.Running}}' resume-test)
+          echo "Container running: $RUNNING"
+          test "$RUNNING" = "true"
+
+          for path in "/" "/index.html" "/resume.html" "/biodata.html" "/projects.html" "/style.css" "/main.js" "/Prakhyath_S_IBM_Resume.pdf"; do
+            code=$(curl -sS -o /dev/null -w "%{http_code}" "http://127.0.0.1:8080${path}")
+            echo "${path} -> HTTP ${code}"
+            test "$code" = "200"
+          done
+
+          curl -sS "http://127.0.0.1:8080/resume.html" | grep -q "Prakhyath S"
+          echo "Resume content check passed."
+
+      - name: Stop and remove test container
+        if: always()
+        run: |
+          docker rm -f resume-test || true
+
+      - name: Log in to GitHub Container Registry (GHCR)
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push Docker image to GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
